@@ -1,5 +1,6 @@
 import 'webextension-polyfill';
 import Defuddle, { createMarkdownContent } from 'defuddle/full';
+import DOMPurify from 'dompurify';
 import JSZip from 'jszip';
 import type { ClipSettings, FetchImagesMessage, ImagesFetchedResponse } from '../types/messages';
 import { normalizeSettings } from '../shared/settings';
@@ -33,6 +34,22 @@ const DATA_IMAGE_RE = /^data:(image\/[a-z0-9.+-]+)(;base64)?,([\s\S]+)$/i;
 const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(\s*(<[^>]+>|[^)\s]+)((?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?)\s*\)/g;
 const HTML_IMAGE_RE = /<img\b[^>]*>/gi;
 const HTML_SRC_RE = /\bsrc\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i;
+
+const EMBED_SELECTOR = 'iframe, frame, embed, object';
+const ACTIVE_CONTENT_SELECTOR = 'script, style, noscript, template, base, link[rel="stylesheet"]';
+const SAFE_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
+
+const DANGEROUS_PAIRED_TAGS = 'script|style|iframe|frame|frameset|object|embed|applet|form|noscript|template|svg|math';
+const DANGEROUS_TAG_NAMES = `${DANGEROUS_PAIRED_TAGS}|link|meta|base|input|button|select|textarea`;
+const DANGEROUS_PAIRED_RE = new RegExp(`<(${DANGEROUS_PAIRED_TAGS})\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>`, 'gi');
+const DANGEROUS_TAG_RE = new RegExp(`<\\/?(?:${DANGEROUS_TAG_NAMES})\\b[^>]*>`, 'gi');
+const EVENT_HANDLER_ATTR_RE = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const UNSAFE_HTML_URL_RE = /(\b(?:href|src|xlink:href)\s*=\s*["']?)\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"'\s>]*/gi;
+const UNSAFE_LINK_TARGET_RE = /(\]\(\s*<?\s*)(?:javascript|vbscript|data)\s*:[^)\s]*/gi;
+const FENCED_CODE_RE = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*$/gm;
+const INLINE_CODE_RE = /(`+)[^\n]*?\1/g;
+
+const EMPTY_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>';
 
 interface InspectState {
   hovered: HTMLElement | null;
@@ -397,6 +414,137 @@ function applyLinkPolicy(root: ParentNode, settings: ClipSettings): void {
   });
 }
 
+/**
+ * Removes elements that could execute or pull in more content. The clone is
+ * detached, but the Markdown fallback path serializes body HTML, so anything
+ * active is dropped before conversion.
+ */
+function stripActiveContent(root: ParentNode): void {
+  root.querySelectorAll(ACTIVE_CONTENT_SELECTOR).forEach((node) => node.remove());
+}
+
+function embedMentionUrl(node: Element): string | null {
+  const raw = node.getAttribute('src') ?? node.getAttribute('data');
+  if (!raw) return null;
+
+  const absolute = absolutizeUrl(raw);
+  return absolute && /^https?:/i.test(absolute) ? absolute : null;
+}
+
+/**
+ * Replaces iframes and other embeds with a plain text mention of their source.
+ * Inline markup (srcdoc) and non-HTTP sources are never carried into the
+ * Markdown, which keeps the output free of active embedded content.
+ */
+function replaceEmbedsWithMentions(root: ParentNode): void {
+  root.querySelectorAll(EMBED_SELECTOR).forEach((node) => {
+    const url = embedMentionUrl(node);
+    const doc = node.ownerDocument;
+    const mention = doc.createElement('p');
+
+    mention.append(doc.createTextNode(url ? 'Embedded content: ' : 'Embedded content removed.'));
+
+    if (url) {
+      const link = doc.createElement('a');
+      link.setAttribute('href', url);
+      link.textContent = url;
+      mention.append(link);
+    }
+
+    node.replaceWith(mention);
+  });
+}
+
+/**
+ * Always-on safety pass: links with executable schemes are unwrapped and inline
+ * event handlers are removed, regardless of the link settings.
+ */
+function neutralizeUnsafeLinks(root: ParentNode): void {
+  root.querySelectorAll('a').forEach((node) => {
+    const link = node as HTMLAnchorElement;
+    const href = link.getAttribute('href');
+    if (!href) return;
+
+    const absolute = absolutizeUrl(href);
+    if (!absolute) {
+      unwrap(link);
+      return;
+    }
+
+    try {
+      if (!SAFE_LINK_PROTOCOLS.has(new URL(absolute).protocol)) unwrap(link);
+    } catch {
+      unwrap(link);
+    }
+  });
+
+  root.querySelectorAll('img').forEach((node) => {
+    const src = (node as HTMLImageElement).getAttribute('src');
+    if (!src) return;
+
+    const absolute = absolutizeUrl(src);
+    if (!absolute) return;
+
+    try {
+      const protocol = new URL(absolute).protocol;
+      if (protocol === 'javascript:' || protocol === 'vbscript:') node.remove();
+    } catch {
+      node.remove();
+    }
+  });
+
+  root.querySelectorAll('*').forEach((node) => {
+    for (const attribute of Array.from(node.attributes)) {
+      if (/^on/i.test(attribute.name)) node.removeAttribute(attribute.name);
+    }
+  });
+}
+
+/**
+ * Strips raw HTML that could execute or load active content, while leaving
+ * fenced code blocks and inline code untouched.
+ */
+function sanitizeText(text: string): string {
+  return text
+    .replace(DANGEROUS_PAIRED_RE, '')
+    .replace(DANGEROUS_TAG_RE, '')
+    .replace(EVENT_HANDLER_ATTR_RE, '')
+    .replace(UNSAFE_HTML_URL_RE, '$1')
+    .replace(UNSAFE_LINK_TARGET_RE, '$1');
+}
+
+function sanitizeProse(text: string): string {
+  let result = '';
+  let lastIndex = 0;
+  INLINE_CODE_RE.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_CODE_RE.exec(text)) !== null) {
+    result += sanitizeText(text.slice(lastIndex, match.index));
+    result += match[0];
+    lastIndex = match.index + match[0].length;
+  }
+
+  result += sanitizeText(text.slice(lastIndex));
+  return result;
+}
+
+function sanitizeMarkdown(markdown: string): string {
+  let result = '';
+  let lastIndex = 0;
+  FENCED_CODE_RE.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = FENCED_CODE_RE.exec(markdown)) !== null) {
+    result += sanitizeProse(markdown.slice(lastIndex, match.index));
+    result += match[0];
+    lastIndex = match.index + match[0].length;
+  }
+
+  result += sanitizeProse(markdown.slice(lastIndex));
+  return result;
+}
+
 function collectImageUrls(root: ParentNode): string[] {
   const urls = new Set<string>();
 
@@ -669,6 +817,49 @@ function downloadBlob(blob: Blob, fileName: string): void {
   setTimeout(() => URL.revokeObjectURL(objectUrl), DOWNLOAD_REVOKE_MS);
 }
 
+function stripRemoteSvgUrls(markup: string): string {
+  return markup
+    .replace(/\s(?:xlink:href|href)\s*=\s*("[^"]*"|'[^']*')/gi, (match, value: string) => {
+      const url = value.slice(1, -1).trim();
+      return /^(?:https?:)?\/\//i.test(url) ? '' : match;
+    })
+    .replace(/url\(\s*(["']?)([^)"']*)\1\s*\)/gi, (match, _quote: string, url: string) => {
+      return /^(?:https?:)?\/\//i.test(url.trim()) ? 'url()' : match;
+    });
+}
+
+/**
+ * SVG is active content: opening a bundled file directly can execute scripts.
+ * Every SVG is parsed and sanitized before it goes into the archive, and any
+ * remote reference is stripped so the file cannot phone home either.
+ */
+function sanitizeSvg(source: string): string {
+  try {
+    const parsed = new DOMParser().parseFromString(source, 'image/svg+xml');
+    if (parsed.querySelector('parsererror')) return EMPTY_SVG;
+
+    const clean = DOMPurify.sanitize(parsed.documentElement.outerHTML, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+      FORBID_TAGS: ['script', 'foreignObject'],
+    });
+
+    return stripRemoteSvgUrls(clean) || EMPTY_SVG;
+  } catch {
+    return EMPTY_SVG;
+  }
+}
+
+async function sanitizeSvgEntries(zip: JSZip): Promise<void> {
+  const entries = Object.keys(zip.files).filter((name) => /\.svg$/i.test(name) && !zip.files[name].dir);
+
+  for (const name of entries) {
+    const file = zip.file(name);
+    if (!file) continue;
+
+    zip.file(name, sanitizeSvg(await file.async('string')));
+  }
+}
+
 async function saveClip(
   markdown: string,
   metadata: ClipMetadata,
@@ -689,6 +880,7 @@ async function saveClip(
     for (const file of localFiles) {
       zip.file(file.path, file.bytes);
     }
+    await sanitizeSvgEntries(zip);
     zip.file(`${slug}.md`, payload);
 
     const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
@@ -737,6 +929,9 @@ interface PreparedClip {
 async function prepareForConversion(root: HTMLElement, settings: ClipSettings): Promise<PreparedClip> {
   resolveLazyImages(root);
   unwrapPictures(root);
+  stripActiveContent(root);
+  replaceEmbedsWithMentions(root);
+  neutralizeUnsafeLinks(root);
   applyLinkPolicy(root, settings);
 
   if (!settings.bundleImagesAsZip) {
@@ -764,11 +959,12 @@ async function convertPrepared(
     throw new Error(emptyMessage);
   }
 
-  let finalMarkdown = markdown;
+  const sanitized = sanitizeMarkdown(markdown);
+  let finalMarkdown = sanitized;
   let removedImages = 0;
 
   if (settings.bundleImagesAsZip) {
-    const localized = localizeImageUrls(markdown, prepared.bundle.paths);
+    const localized = localizeImageUrls(sanitized, prepared.bundle.paths);
     finalMarkdown = localized.markdown;
     removedImages = localized.removedImages;
   }

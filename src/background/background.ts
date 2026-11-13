@@ -1,12 +1,23 @@
 import 'webextension-polyfill';
 import JSZip from 'jszip';
 import type { FetchImagesMessage, ForwardedMessage } from '../types/messages';
-import { extensionFor } from '../shared/images';
+import { extensionForMime, sniffImageExtension } from '../shared/images';
 
 const CONTENT_SCRIPT_FILES = ['content/content.js'];
 const CONTENT_STYLE_FILES = ['content/inspector.css'];
 
 const FORWARDED_TYPES = new Set(['enter-inspect-mode', 'exit-inspect-mode', 'clip-full-page']);
+
+const MAX_IMAGES = 120;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+const FETCH_TIMEOUT_MS = 15000;
+const FETCH_CONCURRENCY = 6;
+
+interface DownloadedImage {
+  bytes: Uint8Array;
+  extension: string;
+}
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -32,23 +43,25 @@ function toBase64(buffer: ArrayBuffer): string {
 async function bundleImages(urls: string[]): Promise<{ data: ArrayBuffer; paths: Record<string, string> }> {
   const zip = new JSZip();
   const paths: Record<string, string> = {};
-  const unique = Array.from(new Set(urls)).filter((url) => /^https?:/i.test(url));
+  const unique = Array.from(new Set(urls)).filter(isHttpUrl).slice(0, MAX_IMAGES);
 
-  await Promise.allSettled(unique.map(async (url, index) => {
+  let totalBytes = 0;
+
+  await mapWithConcurrency(unique, FETCH_CONCURRENCY, async (url, index) => {
     const baseName = `img-${String(index + 1).padStart(3, '0')}`;
+    const image = await downloadImage(url);
+    if (!image) return;
 
-    try {
-      const response = await fetch(url, { credentials: 'include' });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-      const blob = await response.blob();
-      const path = `images/${baseName}${extensionFor(blob.type, url)}`;
-      zip.file(path, await blob.arrayBuffer());
-      paths[url] = path;
-    } catch (error) {
-      console.warn('[AI Clipper] Failed to fetch image:', url, error);
+    if (totalBytes + image.bytes.length > MAX_TOTAL_BYTES) {
+      console.warn('[AI Clipper] Skipped image, total size limit reached:', url);
+      return;
     }
-  }));
+
+    totalBytes += image.bytes.length;
+    const path = `images/${baseName}${image.extension}`;
+    zip.file(path, image.bytes);
+    paths[url] = path;
+  });
 
   if (Object.keys(paths).length === 0) {
     return { data: new ArrayBuffer(0), paths };
@@ -56,6 +69,82 @@ async function bundleImages(urls: string[]): Promise<{ data: ArrayBuffer; paths:
 
   const data = await zip.generateAsync({ type: 'arraybuffer' });
   return { data, paths };
+}
+
+function isHttpUrl(url: string): boolean {
+  try {
+    const protocol = new URL(url).protocol;
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Downloads one image with a timeout and hard size cap. The saved extension is
+ * derived from the file's magic bytes, so a spoofed Content-Type or a URL that
+ * ends in .exe can never place an executable in the archive.
+ */
+async function downloadImage(url: string): Promise<DownloadedImage | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(url, { credentials: 'include', signal: controller.signal });
+    if (!response.ok) {
+      console.warn('[AI Clipper] Skipped image, HTTP status', response.status, url);
+      return null;
+    }
+
+    const declaredLength = Number(response.headers.get('content-length') ?? '0');
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_IMAGE_BYTES) {
+      console.warn('[AI Clipper] Skipped oversized image:', url);
+      return null;
+    }
+
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length > MAX_IMAGE_BYTES) {
+      console.warn('[AI Clipper] Skipped oversized image:', url);
+      return null;
+    }
+
+    const extension = sniffImageExtension(bytes)
+      ?? extensionForMime(response.headers.get('content-type') ?? '');
+
+    if (!extension) {
+      console.warn('[AI Clipper] Skipped non-image response:', url, response.headers.get('content-type'));
+      return null;
+    }
+
+    return { bytes, extension };
+  } catch (error) {
+    console.warn('[AI Clipper] Failed to fetch image:', url, error);
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * Runs async work over a list with a bounded number of parallel requests.
+ */
+async function mapWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  let nextIndex = 0;
+
+  const run = async (): Promise<void> => {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      await worker(items[index], index);
+    }
+  };
+
+  const runners = Array.from({ length: Math.min(limit, items.length) }, run);
+  await Promise.allSettled(runners);
 }
 
 async function injectContentScript(tabId: number): Promise<void> {
