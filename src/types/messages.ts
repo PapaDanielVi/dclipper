@@ -29,7 +29,19 @@ export interface ActionResponse {
   error?: string;
 }
 
+export interface ClipForNotebookLmMessage {
+  type: 'clip-for-notebook-lm';
+  settings?: Partial<ClipSettings>;
+}
+
+export interface ClipForNotebookLmResponse {
+  ok: boolean;
+  markdown?: string;
+  error?: string;
+}
+
 export type ForwardedMessage =
   | { type: 'enter-inspect-mode'; settings?: Partial<ClipSettings> }
   | { type: 'exit-inspect-mode' }
-  | { type: 'clip-full-page'; settings?: Partial<ClipSettings> };
+  | { type: 'clip-full-page'; settings?: Partial<ClipSettings> }
+  | ClipForNotebookLmMessage;

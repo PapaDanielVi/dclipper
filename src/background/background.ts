@@ -1,6 +1,11 @@
 import 'webextension-polyfill';
 import JSZip from 'jszip';
-import type { FetchImagesMessage, ForwardedMessage } from '../types/messages';
+import type {
+  ClipForNotebookLmMessage,
+  ClipForNotebookLmResponse,
+  FetchImagesMessage,
+  ForwardedMessage,
+} from '../types/messages';
 import { extensionForMime, sniffImageExtension } from '../shared/images';
 
 const CONTENT_SCRIPT_FILES = ['content/content.js'];
@@ -152,7 +157,7 @@ async function injectContentScript(tabId: number): Promise<void> {
   await browser.scripting.executeScript({ target: { tabId }, files: CONTENT_SCRIPT_FILES });
 }
 
-async function forwardToActiveTab(message: ForwardedMessage): Promise<void> {
+async function forwardToActiveTab(message: ForwardedMessage): Promise<unknown> {
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) throw new Error('No active tab found.');
 
@@ -160,8 +165,7 @@ async function forwardToActiveTab(message: ForwardedMessage): Promise<void> {
   const url = tab.url ?? '';
 
   try {
-    await browser.tabs.sendMessage(tabId, message);
-    return;
+    return await browser.tabs.sendMessage(tabId, message);
   } catch (error) {
     if (url && !/^(https?|file):/i.test(url)) {
       throw new Error('This page does not allow extensions to run.');
@@ -170,7 +174,7 @@ async function forwardToActiveTab(message: ForwardedMessage): Promise<void> {
 
   try {
     await injectContentScript(tabId);
-    await browser.tabs.sendMessage(tabId, message);
+    return await browser.tabs.sendMessage(tabId, message);
   } catch (error) {
     throw new Error(`Could not reach the page: ${errorMessage(error)}`);
   }
@@ -190,6 +194,19 @@ browser.runtime.onMessage.addListener(
         .catch((error) => {
           console.error('[AI Clipper] Image bundling failed:', error);
           sendResponse({ type: 'images-fetched', paths: {} });
+        });
+      return true;
+    }
+
+    if (type === 'clip-for-notebook-lm') {
+      void forwardToActiveTab(message as ClipForNotebookLmMessage)
+        .then((response) => {
+          const result = response as ClipForNotebookLmResponse | undefined;
+          sendResponse(result ?? { ok: false, error: 'The page did not return any content.' });
+        })
+        .catch((error) => {
+          console.error('[AI Clipper] NotebookLM clip failed:', error);
+          sendResponse({ ok: false, error: errorMessage(error) });
         });
       return true;
     }

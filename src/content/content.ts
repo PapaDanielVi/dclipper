@@ -1022,6 +1022,43 @@ async function clipFullPage(settings: ClipSettings): Promise<void> {
   }
 }
 
+/**
+ * Builds the Markdown for NotebookLM's "Copied text" source. NotebookLM only
+ * accepts text, so the image bundle is skipped and remote image URLs stay in
+ * the Markdown instead of being downloaded into a ZIP.
+ */
+async function buildNotebookLmText(settings: ClipSettings): Promise<string> {
+  const textSettings: ClipSettings = { ...settings, bundleImagesAsZip: false };
+  const doc = createPageDocument();
+  await prepareForConversion(doc.documentElement, textSettings);
+
+  const { markdown, metadata } = runDefuddle(doc);
+
+  if (!markdown) {
+    throw new Error('No readable content found on this page.');
+  }
+
+  const sanitized = sanitizeMarkdown(markdown);
+  const body = sanitized.endsWith('\n') ? sanitized : `${sanitized}\n`;
+
+  return textSettings.includeFrontmatter
+    ? `${buildFrontmatter(metadata)}\n\n${body}`
+    : body;
+}
+
+async function clipForNotebookLm(settings: ClipSettings): Promise<string> {
+  try {
+    showStatus('Building text for NotebookLM...');
+    const markdown = await buildNotebookLmText(settings);
+    showStatus('Text ready. Paste it into NotebookLM.');
+    return markdown;
+  } catch (error) {
+    console.error('[AI Clipper] NotebookLM clip failed:', error);
+    showStatus(`Clip failed: ${errorMessage(error)}`, true);
+    throw error;
+  }
+}
+
 interface IncomingMessage {
   type?: string;
   settings?: unknown;
@@ -1053,6 +1090,17 @@ if (!contentGlobal[INSTALL_FLAG]) {
           void clipFullPage(normalizeSettings(message.settings));
           sendResponse({ ok: true });
           return false;
+
+        case 'clip-for-notebook-lm':
+          void (async () => {
+            try {
+              const markdown = await clipForNotebookLm(normalizeSettings(message.settings));
+              sendResponse({ ok: true, markdown });
+            } catch (error) {
+              sendResponse({ ok: false, error: errorMessage(error) });
+            }
+          })();
+          return true;
 
         default:
           return false;

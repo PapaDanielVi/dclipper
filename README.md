@@ -17,6 +17,8 @@ to relative paths. Nothing is sent to a server.
 
 - **Two clip modes.** Auto-detect the main article, or pick exactly one element with a hover
   picker (arrow keys move the target, `Esc` cancels, click clips).
+- **NotebookLM handoff.** One click copies the page as Markdown to the clipboard, ready to paste
+  into NotebookLM (Gemini Notebook) as a new text source.
 - **Readable Markdown.** Defuddle strips nav, ads, sharing bars and cookie banners, then converts
   the content to Markdown instead of dumping raw HTML.
 - **Images travel with the file.** Bundled mode produces a `.zip` holding the Markdown and an
@@ -52,16 +54,21 @@ friends).
 
 ## Usage
 
-Click the toolbar icon and pick one of the two actions.
+Click the toolbar icon and pick one of the three actions.
 
-| Action             | What it does                                                                                     | Output          |
-| ------------------ | ------------------------------------------------------------------------------------------------ | --------------- |
-| **Select content** | Starts the picker. The element under the cursor gets highlighted with a badge. Click to clip it. | `.md` or `.zip` |
-| **Clip full page** | Runs Defuddle on the document and keeps the main article.                                        | `.md` or `.zip` |
+| Action                  | What it does                                                                                     | Output          |
+| ----------------------- | ------------------------------------------------------------------------------------------------ | --------------- |
+| **Select content**      | Starts the picker. The element under the cursor gets highlighted with a badge. Click to clip it. | `.md` or `.zip` |
+| **Clip full page**      | Runs Defuddle on the document and keeps the main article.                                        | `.md` or `.zip` |
+| **Copy for NotebookLM** | Runs the same extraction and copies the Markdown to the clipboard.                               | Clipboard       |
 
 A `.zip` is produced when **Bundle images** is on and at least one image could be downloaded.
 Otherwise you get a plain `.md` file. The file is named after the page title, slugified
 (`getting-started-with-rust.md`).
+
+**Copy for NotebookLM** skips the image bundle because NotebookLM only accepts text. Image
+references stay in the Markdown as remote URLs, and the clipboard holds the same Markdown that a
+plain `.md` download would contain. Paste it into NotebookLM with **Add source → Copied text**.
 
 While the picker is active, the badge follows the cursor and shows the hovered tag, its word
 count, and a snippet of its text. `↓` steps into the highlighted element's first child, `↑` steps
@@ -113,10 +120,11 @@ background service worker  --message-->  content script
                                      .md or .zip download
 ```
 
-The popup sends `enter-inspect-mode` or `clip-full-page` to the background worker, which forwards
-it to the active tab. If the content script does not answer, the worker injects it and retries.
-The content script acknowledges immediately and does the work asynchronously, because the popup
-closes as soon as the message lands.
+The popup sends `enter-inspect-mode`, `clip-full-page` or `clip-for-notebook-lm` to the background
+worker, which forwards it to the active tab. If the content script does not answer, the worker
+injects it and retries. The download actions acknowledge immediately and do the work
+asynchronously, because the popup closes as soon as the message lands. The copy action waits for
+the Markdown response so the popup itself can write the clipboard.
 
 For images, the content script posts `fetch-images` to the worker. The worker downloads with six
 concurrent requests and a 15 second timeout, accepts a response only when its magic bytes match a
@@ -142,9 +150,9 @@ The extension has no analytics, no backend, and no telemetry. Page content never
 browser. The only network traffic is the image downloads you implicitly asked for when bundling
 images, plus whatever the page itself loads.
 
-Permissions are limited to `activeTab`, `storage` and `scripting`, with `<all_urls>` host access
-so images can be fetched from any origin. Files are saved through a Blob anchor, so the
-`downloads` permission is not requested.
+Permissions are limited to `activeTab`, `storage`, `scripting` and `clipboardWrite`, with
+`<all_urls>` host access so images can be fetched from any origin. Files are saved through a Blob
+anchor, so the `downloads` permission is not requested.
 
 ## Development
 

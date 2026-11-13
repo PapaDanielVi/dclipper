@@ -78,6 +78,7 @@ This provides `browser.runtime`, `browser.tabs`, `browser.storage`, `browser.scr
 |------|-----------|----------|
 | `enter-inspect-mode` | popup → background → content | `{ ok: true }` |
 | `clip-full-page` | popup → background → content | `{ ok: true }` |
+| `clip-for-notebook-lm` | popup → background → content | `{ ok: true, markdown }` |
 | `exit-inspect-mode` | background → content | `{ ok: true }` |
 | `fetch-images` | content → background | `{ type: 'images-fetched', data, paths }` |
 
@@ -102,11 +103,18 @@ browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 There is no `clip-result` or `clip-selected` message. Conversion and the download both happen in
 the content script.
 
+`clip-for-notebook-lm` is the exception to the fire-and-forget rule: the content script builds the
+Markdown, responds with `markdown`, and the popup writes it to the clipboard before closing. It
+never downloads a file. The content script forces `bundleImagesAsZip` off for this path because
+NotebookLM accepts only text, so image references stay as remote Markdown URLs.
+
 ### 3. Downloads Use a Blob Anchor
 
 There is no `downloads` permission. The content script builds a `Blob`, clicks a temporary
 `<a download>` element, and revokes the object URL afterwards. The popup closes as soon as the
 content script acknowledges the message, so all long-running work must stay in the content script.
+The NotebookLM copy path is different: it returns the Markdown to the popup, which writes the
+clipboard and closes itself.
 
 ### 4. Defuddle Usage
 
@@ -225,5 +233,6 @@ fails.
 - `activeTab` - user-action tab access
 - `storage` - persist popup settings
 - `scripting` - inject the content script when it did not answer
+- `clipboardWrite` - copy the NotebookLM Markdown from the popup
 - `host_permissions: ["<all_urls>"]` - fetch images from any origin for the ZIP
 - No `downloads` permission; files are saved through a Blob anchor in the content script

@@ -1,8 +1,14 @@
 import 'webextension-polyfill';
-import type { ClipSettings, ActionResponse } from '../types/messages';
+import type {
+  ClipSettings,
+  ActionResponse,
+  ClipForNotebookLmMessage,
+  ClipForNotebookLmResponse,
+} from '../types/messages';
 import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY, normalizeSettings } from '../shared/settings';
 
 const STATUS_HIDE_MS = 6000;
+const COPY_CLOSE_MS = 1500;
 
 interface FormInputs {
   removeExternalLinks: HTMLInputElement;
@@ -99,6 +105,62 @@ async function sendAction(
   }
 }
 
+/**
+ * Writes text to the clipboard, falling back to a hidden textarea because the
+ * async clipboard API can reject when the popup lost focus mid-request.
+ */
+async function writeClipboard(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch (error) {
+    console.warn('[AI Clipper] Clipboard API failed, trying execCommand:', error);
+  }
+
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.top = '-1000px';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  area.setSelectionRange(0, text.length);
+
+  const copied = document.execCommand('copy');
+  area.remove();
+
+  if (!copied) throw new Error('Could not write to the clipboard.');
+}
+
+async function sendNotebookLmAction(
+  button: HTMLButtonElement,
+  settings: ClipSettings,
+): Promise<void> {
+  button.disabled = true;
+  setStatus('Preparing Markdown for NotebookLM...');
+
+  try {
+    const message: ClipForNotebookLmMessage = { type: 'clip-for-notebook-lm', settings };
+    const response = await browser.runtime.sendMessage(message) as ClipForNotebookLmResponse | undefined;
+
+    if (!response || response.ok === false) {
+      throw new Error(response?.error ?? 'The page did not respond.');
+    }
+
+    if (!response.markdown) {
+      throw new Error('The page did not return any content.');
+    }
+
+    await writeClipboard(response.markdown);
+    setStatus('Copied. Paste it into NotebookLM as a new source.');
+    setTimeout(() => window.close(), COPY_CLOSE_MS);
+  } catch (error) {
+    setStatus(errorMessage(error), true);
+    button.disabled = false;
+  }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   void (async () => {
     const inputs = getInputs();
@@ -112,6 +174,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const inspectBtn = document.getElementById('inspectBtn') as HTMLButtonElement;
     const clipBtn = document.getElementById('clipBtn') as HTMLButtonElement;
+    const notebookLmBtn = document.getElementById('notebookLmBtn') as HTMLButtonElement;
 
     inspectBtn.addEventListener('click', () => {
       void sendAction(
@@ -127,6 +190,10 @@ document.addEventListener('DOMContentLoaded', () => {
         { type: 'clip-full-page', settings: readForm(inputs) },
         'Clipping page...',
       );
+    });
+
+    notebookLmBtn.addEventListener('click', () => {
+      void sendNotebookLmAction(notebookLmBtn, readForm(inputs));
     });
   })();
 });
