@@ -1,37 +1,12 @@
 import 'webextension-polyfill';
 import JSZip from 'jszip';
 import type { FetchImagesMessage, ForwardedMessage } from '../types/messages';
+import { extensionFor } from '../shared/images';
 
 const CONTENT_SCRIPT_FILES = ['content/content.js'];
 const CONTENT_STYLE_FILES = ['content/inspector.css'];
 
-const MIME_EXTENSIONS: Array<[string, string]> = [
-  ['image/png', '.png'],
-  ['image/jpeg', '.jpg'],
-  ['image/gif', '.gif'],
-  ['image/webp', '.webp'],
-  ['image/svg+xml', '.svg'],
-  ['image/avif', '.avif'],
-  ['image/bmp', '.bmp'],
-  ['image/x-icon', '.ico'],
-];
-
 const FORWARDED_TYPES = new Set(['enter-inspect-mode', 'exit-inspect-mode', 'clip-full-page']);
-
-function extensionFromUrl(url: string): string | null {
-  try {
-    const match = new URL(url).pathname.match(/\.([a-z0-9]{2,5})$/i);
-    return match ? `.${match[1].toLowerCase()}` : null;
-  } catch {
-    return null;
-  }
-}
-
-function extensionFor(mimeType: string, url: string): string {
-  const normalized = mimeType.split(';')[0].trim().toLowerCase();
-  const match = MIME_EXTENSIONS.find(([mime]) => mime === normalized);
-  return match?.[1] ?? extensionFromUrl(url) ?? '.img';
-}
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;

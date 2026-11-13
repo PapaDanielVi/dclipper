@@ -3,6 +3,7 @@ import Defuddle, { createMarkdownContent } from 'defuddle/full';
 import JSZip from 'jszip';
 import type { ClipSettings, FetchImagesMessage, ImagesFetchedResponse } from '../types/messages';
 import { normalizeSettings } from '../shared/settings';
+import { extensionForMime } from '../shared/images';
 
 const OVERLAY_ID = 'ai-clipper-inspect-overlay';
 const HIGHLIGHT_ID = 'ai-clipper-highlight-box';
@@ -28,6 +29,11 @@ const DOWNLOAD_REVOKE_MS = 30000;
 const BUNDLE_URL_PREFIX = 'https://ai-clipper.invalid/';
 const BUNDLE_URL_REPLACEMENT = './';
 
+const DATA_IMAGE_RE = /^data:(image\/[a-z0-9.+-]+)(;base64)?,([\s\S]+)$/i;
+const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(\s*(<[^>]+>|[^)\s]+)((?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?)\s*\)/g;
+const HTML_IMAGE_RE = /<img\b[^>]*>/gi;
+const HTML_SRC_RE = /\bsrc\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i;
+
 interface InspectState {
   hovered: HTMLElement | null;
   settings: ClipSettings;
@@ -45,6 +51,11 @@ interface ClipMetadata {
 interface ImageBundle {
   zipData: Uint8Array | null;
   paths: Record<string, string>;
+}
+
+interface LocalImageFile {
+  path: string;
+  bytes: Uint8Array;
 }
 
 let inspectState: InspectState | null = null;
@@ -270,11 +281,27 @@ function absolutizeUrl(value: string | null | undefined): string | null {
 function pickFromSrcset(value: string): string | null {
   const candidates = value
     .split(',')
-    .map((part) => part.trim().split(/\s+/)[0])
-    .filter(Boolean);
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const [url, descriptor] = part.split(/\s+/);
+      let weight = 0;
 
-  const best = candidates[candidates.length - 1];
-  return best ? absolutizeUrl(best) : null;
+      if (descriptor) {
+        const width = /^(\d+)w$/i.exec(descriptor);
+        const density = /^(\d+(?:\.\d+)?)x$/i.exec(descriptor);
+        if (width) weight = Number(width[1]);
+        else if (density) weight = Number(density[1]) * 1000;
+      }
+
+      return { url, weight };
+    })
+    .filter((candidate) => Boolean(candidate.url));
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => a.weight - b.weight);
+  return absolutizeUrl(candidates[candidates.length - 1].url);
 }
 
 function resolveLazyImages(root: ParentNode): void {
@@ -296,13 +323,16 @@ function resolveLazyImages(root: ParentNode): void {
       if (absolute) img.setAttribute('src', absolute);
     }
 
-    for (const attr of LAZY_SRCSET_ATTRS) {
-      const value = img.getAttribute(attr);
-      if (!value) continue;
-      const best = pickFromSrcset(value);
-      if (best && !img.getAttribute('src')) img.setAttribute('src', best);
-      img.removeAttribute(attr);
+    const srcsetValue = LAZY_SRCSET_ATTRS
+      .map((attr) => img.getAttribute(attr))
+      .find((value) => Boolean(value));
+
+    if (srcsetValue) {
+      const best = pickFromSrcset(srcsetValue);
+      if (best) img.setAttribute('src', best);
     }
+
+    for (const attr of LAZY_SRCSET_ATTRS) img.removeAttribute(attr);
 
     if (!img.getAttribute('src') && img.parentElement?.tagName === 'PICTURE') {
       const source = img.parentElement.querySelector('source');
@@ -395,9 +425,11 @@ async function fetchImages(urls: string[]): Promise<ImageBundle> {
     const message: FetchImagesMessage = { type: 'fetch-images', urls };
     const response = await browser.runtime.sendMessage(message) as ImagesFetchedResponse | undefined;
 
-    if (response?.type === 'images-fetched' && response.data) {
+    if (response?.type === 'images-fetched') {
       const paths = response.paths ?? {};
-      if (Object.keys(paths).length === 0) return { zipData: null, paths };
+      logMissingImages(urls, paths);
+
+      if (!response.data || Object.keys(paths).length === 0) return { zipData: null, paths };
 
       const zipData = fromBase64(response.data);
       return { zipData, paths };
@@ -407,6 +439,13 @@ async function fetchImages(urls: string[]): Promise<ImageBundle> {
   }
 
   return { zipData: null, paths: {} };
+}
+
+function logMissingImages(urls: string[], paths: Record<string, string>): void {
+  const missing = urls.filter((url) => !paths[url]);
+  if (missing.length === 0) return;
+
+  console.warn(`[AI Clipper] Could not download ${missing.length} image(s):`, missing);
 }
 
 function rewriteImageSources(root: ParentNode, paths: Record<string, string>): void {
@@ -421,6 +460,137 @@ function rewriteImageSources(root: ParentNode, paths: Record<string, string>): v
     img.setAttribute('src', `${BUNDLE_URL_PREFIX}${localPath}`);
     img.removeAttribute('srcset');
   });
+}
+
+/**
+ * Drops `<picture>` wrappers so only the resolved `<img>` reaches Markdown and
+ * no `<source srcset>` with remote URLs survives.
+ */
+function unwrapPictures(root: ParentNode): void {
+  root.querySelectorAll('picture').forEach((picture) => {
+    const img = picture.querySelector('img');
+    if (img) {
+      picture.replaceWith(img);
+      return;
+    }
+    picture.remove();
+  });
+}
+
+function decodeDataImage(value: string): { bytes: Uint8Array; extension: string } | null {
+  const match = DATA_IMAGE_RE.exec(value);
+  if (!match) return null;
+
+  try {
+    const isBase64 = Boolean(match[2]);
+    const payload = match[3];
+    const bytes = isBase64
+      ? fromBase64(payload.replace(/\s/g, ''))
+      : new TextEncoder().encode(decodeURIComponent(payload));
+
+    return { bytes, extension: extensionForMime(match[1]) ?? '.img' };
+  } catch {
+    return null;
+  }
+}
+
+async function decodeBlobImage(value: string): Promise<{ bytes: Uint8Array; extension: string } | null> {
+  if (!/^blob:/i.test(value)) return null;
+
+  try {
+    const response = await fetch(value);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const mime = response.headers.get('content-type') ?? '';
+    return { bytes, extension: extensionForMime(mime) ?? '.img' };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Moves inline `data:` and `blob:` images into the ZIP as real files so the
+ * Markdown only ever references the local images folder.
+ */
+async function extractLocalImages(root: ParentNode): Promise<LocalImageFile[]> {
+  const files: LocalImageFile[] = [];
+  const seen = new Map<string, string>();
+  const images = Array.from(root.querySelectorAll('img'));
+
+  for (const node of images) {
+    const img = node as HTMLImageElement;
+    const src = img.getAttribute('src');
+    if (!src) continue;
+
+    const existing = seen.get(src);
+    if (existing) {
+      img.setAttribute('src', `${BUNDLE_URL_PREFIX}${existing}`);
+      img.removeAttribute('srcset');
+      continue;
+    }
+
+    const decoded = decodeDataImage(src) ?? await decodeBlobImage(src);
+    if (!decoded) continue;
+
+    const path = `images/embedded-${String(files.length + 1).padStart(3, '0')}${decoded.extension}`;
+    files.push({ path, bytes: decoded.bytes });
+    seen.set(src, path);
+    img.setAttribute('src', `${BUNDLE_URL_PREFIX}${path}`);
+    img.removeAttribute('srcset');
+  }
+
+  return files;
+}
+
+/**
+ * Normalizes a URL so it can be matched against the bundle map.
+ */
+function bundledPathFor(url: string, paths: Record<string, string>): string | undefined {
+  if (!url) return undefined;
+  if (url.startsWith(BUNDLE_URL_PREFIX)) return url.slice(BUNDLE_URL_PREFIX.length);
+
+  const absolute = absolutizeUrl(url);
+  return absolute ? paths[absolute] : undefined;
+}
+
+function isRemoteImageUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed || /^data:/i.test(trimmed)) return false;
+  return /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(trimmed);
+}
+
+/**
+ * Rewrites every image reference in the Markdown to a relative path inside the
+ * bundle. Images that could not be downloaded are removed instead of leaving an
+ * external URL that the rendered document would request.
+ */
+function localizeImageUrls(markdown: string, paths: Record<string, string>): { markdown: string; removedImages: number } {
+  let removedImages = 0;
+  let result = markdown.split(BUNDLE_URL_PREFIX).join(BUNDLE_URL_REPLACEMENT);
+
+  result = result.replace(MARKDOWN_IMAGE_RE, (match, alt: string, rawUrl: string, title: string | undefined) => {
+    const url = rawUrl.trim().replace(/^<(.*)>$/, '$1');
+    const bundled = bundledPathFor(url, paths);
+    if (bundled) return `![${alt}](${BUNDLE_URL_REPLACEMENT}${bundled}${title ?? ''})`;
+    if (!isRemoteImageUrl(url)) return match;
+
+    removedImages += 1;
+    return '';
+  });
+
+  result = result.replace(HTML_IMAGE_RE, (tag) => {
+    const srcMatch = HTML_SRC_RE.exec(tag);
+    if (!srcMatch) return tag;
+
+    const url = (srcMatch[2] ?? srcMatch[3] ?? srcMatch[4] ?? '').trim();
+    const bundled = bundledPathFor(url, paths);
+    if (bundled) return tag.replace(url, `${BUNDLE_URL_REPLACEMENT}${bundled}`);
+    if (!isRemoteImageUrl(url)) return tag;
+
+    removedImages += 1;
+    return '';
+  });
+
+  return { markdown: result, removedImages };
 }
 
 function runDefuddle(doc: Document): { markdown: string; metadata: ClipMetadata } {
@@ -439,10 +609,6 @@ function runDefuddle(doc: Document): { markdown: string; metadata: ClipMetadata 
   const result = defuddle.parse();
   // With markdown enabled Defuddle puts the converted Markdown in `content`.
   let markdown = (result.contentMarkdown ?? result.content ?? '').trim();
-
-  if (markdown.includes(BUNDLE_URL_PREFIX)) {
-    markdown = markdown.split(BUNDLE_URL_PREFIX).join(BUNDLE_URL_REPLACEMENT);
-  }
 
   if (!markdown) {
     const html = doc.body?.innerHTML ?? '';
@@ -508,31 +674,37 @@ async function saveClip(
   metadata: ClipMetadata,
   settings: ClipSettings,
   zipData: Uint8Array | null,
-): Promise<void> {
+  localFiles: LocalImageFile[],
+): Promise<string> {
   const slug = slugify(metadata.title);
   const body = markdown.endsWith('\n') ? markdown : `${markdown}\n`;
   const payload = settings.includeFrontmatter
     ? `${buildFrontmatter(metadata)}\n\n${body}`
     : body;
 
-  if (settings.bundleImagesAsZip && zipData) {
-    const zip = await JSZip.loadAsync(zipData);
+  const hasBundle = settings.bundleImagesAsZip && (zipData !== null || localFiles.length > 0);
+
+  if (hasBundle) {
+    const zip = zipData ? await JSZip.loadAsync(zipData) : new JSZip();
+    for (const file of localFiles) {
+      zip.file(file.path, file.bytes);
+    }
     zip.file(`${slug}.md`, payload);
+
     const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
-    downloadBlob(blob, `${slug}.zip`);
-    showStatus(`Saved ${slug}.zip`);
-    return;
+    const fileName = `${slug}.zip`;
+    downloadBlob(blob, fileName);
+    return fileName;
   }
 
-  downloadBlob(new Blob([payload], { type: 'text/markdown;charset=utf-8' }), `${slug}.md`);
-  showStatus(`Saved ${slug}.md`);
+  const fileName = `${slug}.md`;
+  downloadBlob(new Blob([payload], { type: 'text/markdown;charset=utf-8' }), fileName);
+  return fileName;
 }
 
-function cloneForClipping(source: HTMLElement, settings: ClipSettings): HTMLElement {
+function cloneForClipping(source: HTMLElement): HTMLElement {
   const root = source.cloneNode(true) as HTMLElement;
   removeClipperNodes(root);
-  resolveLazyImages(root);
-  applyLinkPolicy(root, settings);
   return root;
 }
 
@@ -553,26 +725,77 @@ function copyPageMetadata(doc: Document): void {
   });
 }
 
+interface PreparedClip {
+  bundle: ImageBundle;
+  localFiles: LocalImageFile[];
+}
+
+/**
+ * Resolves lazy images, applies the link policy, and pulls every referenced
+ * image into the bundle before Markdown conversion.
+ */
+async function prepareForConversion(root: HTMLElement, settings: ClipSettings): Promise<PreparedClip> {
+  resolveLazyImages(root);
+  unwrapPictures(root);
+  applyLinkPolicy(root, settings);
+
+  if (!settings.bundleImagesAsZip) {
+    return { bundle: { zipData: null, paths: {} }, localFiles: [] };
+  }
+
+  const imageUrls = collectImageUrls(root);
+  const bundle = await fetchImages(imageUrls);
+  const localFiles = await extractLocalImages(root);
+
+  rewriteImageSources(root, bundle.paths);
+
+  return { bundle, localFiles };
+}
+
+async function convertPrepared(
+  doc: Document,
+  settings: ClipSettings,
+  prepared: PreparedClip,
+  emptyMessage: string,
+): Promise<void> {
+  const { markdown, metadata } = runDefuddle(doc);
+
+  if (!markdown) {
+    throw new Error(emptyMessage);
+  }
+
+  let finalMarkdown = markdown;
+  let removedImages = 0;
+
+  if (settings.bundleImagesAsZip) {
+    const localized = localizeImageUrls(markdown, prepared.bundle.paths);
+    finalMarkdown = localized.markdown;
+    removedImages = localized.removedImages;
+  }
+
+  const fileName = await saveClip(
+    finalMarkdown,
+    metadata,
+    settings,
+    prepared.bundle.zipData,
+    prepared.localFiles,
+  );
+
+  const skipped = removedImages > 0
+    ? ` (${removedImages} image${removedImages === 1 ? '' : 's'} skipped)`
+    : '';
+  showStatus(`Saved ${fileName}${skipped}`);
+}
+
 async function clipElement(target: HTMLElement, settings: ClipSettings): Promise<void> {
   try {
     showStatus('Building Markdown...');
 
-    const root = cloneForClipping(target, settings);
-    const imageUrls = collectImageUrls(root);
-    const bundle = settings.bundleImagesAsZip
-      ? await fetchImages(imageUrls)
-      : { zipData: null, paths: {} };
-
-    rewriteImageSources(root, bundle.paths);
-
+    const root = cloneForClipping(target);
+    const prepared = await prepareForConversion(root, settings);
     const doc = createDocumentFrom(root);
-    const { markdown, metadata } = runDefuddle(doc);
 
-    if (!markdown) {
-      throw new Error('The selected element has no readable content.');
-    }
-
-    await saveClip(markdown, metadata, settings, bundle.zipData);
+    await convertPrepared(doc, settings, prepared, 'The selected element has no readable content.');
   } catch (error) {
     console.error('[AI Clipper] Selected clip failed:', error);
     showStatus(`Clip failed: ${errorMessage(error)}`, true);
@@ -594,25 +817,9 @@ async function clipFullPage(settings: ClipSettings): Promise<void> {
     showStatus('Clipping full page...');
 
     const doc = createPageDocument();
-    const root = doc.documentElement;
+    const prepared = await prepareForConversion(doc.documentElement, settings);
 
-    resolveLazyImages(root);
-    applyLinkPolicy(root, settings);
-
-    const imageUrls = collectImageUrls(root);
-    const bundle = settings.bundleImagesAsZip
-      ? await fetchImages(imageUrls)
-      : { zipData: null, paths: {} };
-
-    rewriteImageSources(root, bundle.paths);
-
-    const { markdown, metadata } = runDefuddle(doc);
-
-    if (!markdown) {
-      throw new Error('No readable content found on this page.');
-    }
-
-    await saveClip(markdown, metadata, settings, bundle.zipData);
+    await convertPrepared(doc, settings, prepared, 'No readable content found on this page.');
   } catch (error) {
     console.error('[AI Clipper] Full page clip failed:', error);
     showStatus(`Clip failed: ${errorMessage(error)}`, true);

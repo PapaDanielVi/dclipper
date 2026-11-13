@@ -117,6 +117,11 @@ const zipData = await zip.generateAsync({ type: 'arraybuffer' });
 sendResponse({ type: 'images-fetched', data: toBase64(zipData), paths });
 ```
 
+When `bundleImagesAsZip` is on, the Markdown must never keep a remote image URL.
+The content script rewrites every image to `./images/...`, extracts `data:` and
+`blob:` images into the ZIP, unwraps `<picture>` elements, and drops images that
+could not be downloaded (reporting the count in the status bar).
+
 ### 6. TypeScript Configuration
 
 - `tsconfig.json` uses `"moduleResolution": "bundler"` for esbuild compatibility
