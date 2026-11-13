@@ -54,10 +54,10 @@ friends).
 
 Click the toolbar icon and pick one of the two actions.
 
-| Action | What it does | Output |
-| --- | --- | --- |
+| Action             | What it does                                                                                     | Output          |
+| ------------------ | ------------------------------------------------------------------------------------------------ | --------------- |
 | **Select content** | Starts the picker. The element under the cursor gets highlighted with a badge. Click to clip it. | `.md` or `.zip` |
-| **Clip full page** | Runs Defuddle on the document and keeps the main article. | `.md` or `.zip` |
+| **Clip full page** | Runs Defuddle on the document and keeps the main article.                                        | `.md` or `.zip` |
 
 A `.zip` is produced when **Bundle images** is on and at least one image could be downloaded.
 Otherwise you get a plain `.md` file. The file is named after the page title, slugified
@@ -71,12 +71,12 @@ out to its parent, and `Esc` cancels.
 
 Settings persist in `chrome.storage` under the `ai-clipper-popup-settings` key.
 
-| Setting | Default | Effect |
-| --- | --- | --- |
-| Strip external links | On | Keeps only links that stay on the current site |
-| Remove all links | Off | Drops `<a>` tags, keeps the text |
-| Bundle images | On | Downloads images into a ZIP and rewrites references |
-| Add frontmatter | On | Prepends title, author, published date, domain, source URL and word count |
+| Setting              | Default | Effect                                                                    |
+| -------------------- | ------- | ------------------------------------------------------------------------- |
+| Strip external links | On      | Keeps only links that stay on the current site                            |
+| Remove all links     | Off     | Drops `<a>` tags, keeps the text                                          |
+| Bundle images        | On      | Downloads images into a ZIP and rewrites references                       |
+| Add frontmatter      | On      | Prepends title, author, published date, domain, source URL and word count |
 
 ## Example output
 
@@ -177,4 +177,4 @@ in AGENTS.md. Run `make build` and `npx tsc --noEmit` before opening a PR.
 
 ## License
 
-[MIT](LICENSE) © Daniel Vi
+[MIT](LICENSE) © PapaDanielVi
