@@ -1,13 +1,14 @@
-import { ClipOptions, PopupSettings } from '../types/messages';
+import 'webextension-polyfill';
+import { PopupSettings } from '../types/messages';
 
 const popupSettingsStorageKey = 'ai-clipper-popup-settings';
 const INSPECT_MODE_CLASS = 'ai-clipper-inspect-overlay';
 const TAG_BADGE_CLASS = 'ai-clipper-tag-badge';
 
-let inspectTimeout: NodeJS.Timeout | null = null;
+let inspectTimeout: ReturnType<typeof setTimeout> | null = null;
 
 function loadSettings(): Promise<PopupSettings> {
-  return browser.storage.local.get(popupSettingsStorageKey).then((result) => {
+  return browser.storage.local.get(popupSettingsStorageKey).then((result: { removeExternalLinks?: boolean; removeAllLinks?: boolean; bundleImagesAsZip?: boolean; includeFrontmatter?: boolean }) => {
     const defaults: PopupSettings = {
       removeExternalLinks: true,
       removeAllLinks: false,
@@ -128,7 +129,7 @@ function enterInspectMode(): void {
   }, 300000);
 }
 
-chrome.runtime.onMessage.addListener((message: any, sender, sendResponse) => {
+browser.runtime.onMessage.addListener((message: { type: string; settings?: any }, _sender: any, _sendResponse: (response?: any) => void) => {
   if (message.type === 'enter-inspect-mode') {
     enterInspectMode();
     return true;
@@ -146,6 +147,7 @@ chrome.runtime.onMessage.addListener((message: any, sender, sendResponse) => {
 });
 
 document.addEventListener('DOMContentLoaded', async () => {
+  console.log('[Popup] DOMContentLoaded - popup loaded');
   const settings = await loadSettings();
   renderSettings(settings);
 
@@ -194,21 +196,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   const clipBtn = document.getElementById('clipBtn') as HTMLButtonElement;
 
   inspectBtn.addEventListener('click', () => {
-    browser.runtime.sendMessage({ type: 'enter-inspect-mode' }, (response) => {
-      if (chrome.runtime.lastError) {
-        console.error('Inspect mode error:', chrome.runtime.lastError.message);
-      }
-    });
+    console.log('[Popup] Inspect button clicked');
+    browser.runtime.sendMessage({ type: 'enter-inspect-mode' })
+      .then(() => console.log('[Popup] enter-inspect-mode sent'))
+      .catch((error: Error) => console.error('[Popup] Inspect mode error:', error.message));
     window.close();
   });
 
   clipBtn.addEventListener('click', async () => {
+    console.log('[Popup] Clip button clicked');
     const currentSettings = await loadSettings();
-    browser.runtime.sendMessage({ type: 'clip-full-page', settings: currentSettings }, (response) => {
-      if (chrome.runtime.lastError) {
-        console.error('Clip error:', chrome.runtime.lastError.message);
-      }
-    });
+    console.log('[Popup] Sending clip-full-page with settings:', currentSettings);
+    browser.runtime.sendMessage({ type: 'clip-full-page', settings: currentSettings })
+      .then(() => console.log('[Popup] clip-full-page sent'))
+      .catch((error: Error) => console.error('[Popup] Clip error:', error.message));
     window.close();
   });
 });

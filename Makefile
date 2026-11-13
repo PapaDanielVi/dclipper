@@ -19,22 +19,19 @@ build: clean
 		--platform=browser \
 		--target=es2020 \
 		--minify \
-		--outfile=dist/popup/popup.js \
-		--alias:webextension-polyfill=webextension-polyfill
+		--outfile=dist/popup/popup.js
 	npx esbuild src/content/content.ts \
 		--bundle \
 		--platform=browser \
 		--target=es2020 \
 		--minify \
-		--outfile=dist/content/content.js \
-		--alias:webextension-polyfill=webextension-polyfill
+		--outfile=dist/content/content.js
 	npx esbuild src/background/background.ts \
 		--bundle \
 		--platform=browser \
 		--target=es2020 \
 		--minify \
-		--outfile=dist/background/background.js \
-		--alias:webextension-polyfill=webextension-polyfill
+		--outfile=dist/background/background.js
 	@echo "Build complete!"
 
 clean:
