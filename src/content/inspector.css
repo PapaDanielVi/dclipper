@@ -13,7 +13,7 @@
 .ai-clipper-selected-overlay {
   position: fixed;
   z-index: 2147483648;
-  pointer-events: auto;
+  pointer-events: none;
   border: 2px solid #84cc16;
   background: rgba(132, 204, 22, 0.1);
   backdrop-filter: blur(4px);
@@ -23,7 +23,7 @@
 .ai-clipper-tag-badge {
   position: fixed;
   z-index: 2147483648;
-  pointer-events: auto;
+  pointer-events: none;
   background: #84cc16;
   color: #000;
   padding: 4px 8px;
@@ -43,11 +43,18 @@
   bottom: 20px;
   left: 50%;
   transform: translateX(-50%);
+  pointer-events: none;
   background: #fff;
   border: 1px solid #dcdfe6;
   border-radius: 6px;
   padding: 8px 16px;
   font-size: 13px;
   color: #6e767e;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
   backdrop-filter: blur(4px);
+}
+
+.ai-clipper-status-bar.is-error {
+  border-color: #f5c2c7;
+  color: #b42318;
 }

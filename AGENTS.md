@@ -90,26 +90,31 @@ const data = results[0]?.result;
 
 ### 4. Defuddle Usage
 
-Always request separate Markdown output:
+With `markdown: true` Defuddle writes the converted Markdown into `content`.
+`separateMarkdown` only applies when `markdown` is false, so setting both leaves
+`contentMarkdown` undefined:
 
 ```typescript
 const defuddle = new Defuddle(doc, {
   url: window.location.href,
   markdown: true,
-  separateMarkdown: true,  // REQUIRED for contentMarkdown
   // ... other options
 });
 const result = defuddle.parse();
-const markdown = result.contentMarkdown || result.content || '';
+const markdown = result.contentMarkdown ?? result.content ?? '';
 ```
+
+Relative image URLs are resolved against `options.url`, so bundled images use a
+placeholder origin and are rewritten back to `./images/...` after conversion.
 
 ### 5. JSZip in Background
 
-Use `generateAsync` (returns Promise):
+Use `generateAsync` (returns Promise). Chrome serializes extension messages to
+JSON, so the archive travels as base64, not as an ArrayBuffer:
 
 ```typescript
 const zipData = await zip.generateAsync({ type: 'arraybuffer' });
-sendResponse({ type: 'images-fetched', data: zipData });
+sendResponse({ type: 'images-fetched', data: toBase64(zipData), paths });
 ```
 
 ### 6. TypeScript Configuration
@@ -125,8 +130,9 @@ sendResponse({ type: 'images-fetched', data: zipData });
 | `browser is undefined` | Missing polyfill import | Add `import 'webextension-polyfill'` at top of entry point |
 | `sendResponse not working` | Didn't return `true` from listener | Return `true` to keep message channel open |
 | `executeScript func can't access outer vars` | Isolated world | Use `args: [settings]` parameter |
-| `Defuddle returns object, not string` | Missing `separateMarkdown: true` | Add option, access `result.contentMarkdown` |
+| `Defuddle returns object, not string` | `separateMarkdown` with `markdown: true` | Read `result.content` when `markdown: true` |
 | `zip.generateAsync not awaited` | Returns Promise | `await zip.generateAsync(...)` |
+| `Couldn't read the data of 'the loaded zip file'` | ArrayBuffer lost in JSON message serialization | Send base64 and decode with `atob` |
 
 ## Testing the Extension
 

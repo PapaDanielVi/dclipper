@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "AI Markdown Clipper",
   "version": "1.0.0",
-  "description": "Clip web content as clean Markdown with embedded images, powered by defuzzle",
+  "description": "Clip web content as clean Markdown with embedded images, powered by Defuddle",
   "permissions": [
     "activeTab",
     "storage",

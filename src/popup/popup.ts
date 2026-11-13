@@ -1,215 +1,129 @@
 import 'webextension-polyfill';
-import { PopupSettings } from '../types/messages';
+import type { ClipSettings, ActionResponse } from '../types/messages';
+import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY, normalizeSettings } from '../shared/settings';
 
-const popupSettingsStorageKey = 'ai-clipper-popup-settings';
-const INSPECT_MODE_CLASS = 'ai-clipper-inspect-overlay';
-const TAG_BADGE_CLASS = 'ai-clipper-tag-badge';
+const STATUS_HIDE_MS = 6000;
 
-let inspectTimeout: ReturnType<typeof setTimeout> | null = null;
-
-function loadSettings(): Promise<PopupSettings> {
-  return browser.storage.local.get(popupSettingsStorageKey).then((result: { removeExternalLinks?: boolean; removeAllLinks?: boolean; bundleImagesAsZip?: boolean; includeFrontmatter?: boolean }) => {
-    const defaults: PopupSettings = {
-      removeExternalLinks: true,
-      removeAllLinks: false,
-      bundleImagesAsZip: true,
-      includeFrontmatter: true,
-    };
-    return {
-      removeExternalLinks: result.removeExternalLinks ?? defaults.removeExternalLinks,
-      removeAllLinks: result.removeAllLinks ?? defaults.removeAllLinks,
-      bundleImagesAsZip: result.bundleImagesAsZip ?? defaults.bundleImagesAsZip,
-      includeFrontmatter: result.includeFrontmatter ?? defaults.includeFrontmatter,
-    };
-  });
+interface FormInputs {
+  removeExternalLinks: HTMLInputElement;
+  removeAllLinks: HTMLInputElement;
+  bundleImagesAsZip: HTMLInputElement;
+  includeFrontmatter: HTMLInputElement;
 }
 
-function saveSettings(settings: PopupSettings): void {
-  browser.storage.local.set({ [popupSettingsStorageKey]: settings });
-}
+let statusTimer: ReturnType<typeof setTimeout> | null = null;
 
-function renderSettings(settings: PopupSettings): void {
-  (document.getElementById('removeExternalLinks') as HTMLInputElement).checked = settings.removeExternalLinks;
-  (document.getElementById('removeAllLinks') as HTMLInputElement).checked = settings.removeAllLinks;
-  (document.getElementById('bundleImagesAsZip') as HTMLInputElement).checked = settings.bundleImagesAsZip;
-  (document.getElementById('includeFrontmatter') as HTMLInputElement).checked = settings.includeFrontmatter;
-}
-
-function exitInspectMode(): void {
-  if (inspectTimeout) {
-    clearTimeout(inspectTimeout);
-    inspectTimeout = null;
-  }
-  const overlay = document.getElementById(INSPECT_MODE_CLASS);
-  if (overlay) overlay.remove();
-  const badges = document.getElementsByClassName(TAG_BADGE_CLASS);
-  while (badges.length > 0) badges[0].remove();
-}
-
-function enterInspectMode(): void {
-  exitInspectMode();
-
-  const overlay = document.createElement('div');
-  overlay.id = INSPECT_MODE_CLASS;
-  overlay.style.cssText = `
-    position: fixed;
-    z-index: 2147483647;
-    pointer-events: none;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-  `;
-  document.body.appendChild(overlay);
-
-  const badge = document.createElement('div');
-  badge.className = TAG_BADGE_CLASS;
-  badge.style.cssText = `
-    position: fixed;
-    z-index: 2147483648;
-    pointer-events: auto;
-    background: #84cc16;
-    color: #000;
-    padding: 4px 8px;
-    border-radius: 4px;
-    font-size: 12px;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    backdrop-filter: blur(4px);
-    border: 1px solid #74b013;
-    min-width: fit-content;
-    white-space: nowrap;
-  `;
-  document.body.appendChild(badge);
-
-  let hoveredElement: HTMLElement | null = null;
-
-  const updateBadge = (element: HTMLElement) => {
-    const text = element.innerText?.trim().slice(0, 40) || '';
-    const words = element.innerText?.length || 0;
-    badge.textContent = `${element.tagName.toLowerCase()}(${text} | ${words} words)`;
+function getInputs(): FormInputs {
+  return {
+    removeExternalLinks: document.getElementById('removeExternalLinks') as HTMLInputElement,
+    removeAllLinks: document.getElementById('removeAllLinks') as HTMLInputElement,
+    bundleImagesAsZip: document.getElementById('bundleImagesAsZip') as HTMLInputElement,
+    includeFrontmatter: document.getElementById('includeFrontmatter') as HTMLInputElement,
   };
-
-  document.addEventListener('mousemove', (e) => {
-    const x = e.clientX + 12;
-    const y = e.clientY + 12;
-    badge.style.left = `${x}px`;
-    badge.style.top = `${y}px`;
-
-    const element = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
-    if (element) {
-      hoveredElement = element;
-      updateBadge(element);
-    }
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      exitInspectMode();
-      return;
-    }
-    if (e.key === 'ArrowDown' && hoveredElement) {
-      const parent = hoveredElement.parentElement as HTMLElement | null;
-      if (parent) {
-        hoveredElement = parent;
-        updateBadge(parent);
-      }
-    }
-    if (e.key === 'ArrowUp' && hoveredElement) {
-      const parent = hoveredElement.parentElement as HTMLElement | null;
-      if (parent) {
-        hoveredElement = parent;
-        updateBadge(parent);
-      }
-    }
-  });
-
-  inspectTimeout = setTimeout(() => {
-    // Auto-exit after 5 minutes of inactivity
-    exitInspectMode();
-  }, 300000);
 }
 
-browser.runtime.onMessage.addListener((message: { type: string; settings?: any }, _sender: any, _sendResponse: (response?: any) => void) => {
-  if (message.type === 'enter-inspect-mode') {
-    enterInspectMode();
-    return true;
+function setStatus(text: string, isError = false): void {
+  const element = document.getElementById('popupStatus');
+  if (!element) return;
+
+  element.textContent = text;
+  element.hidden = !text;
+  element.classList.toggle('is-error', isError);
+
+  if (statusTimer) clearTimeout(statusTimer);
+  if (text) {
+    statusTimer = setTimeout(() => {
+      element.hidden = true;
+    }, STATUS_HIDE_MS);
   }
-  if (message.type === 'exit-inspect-mode') {
-    exitInspectMode();
-    return true;
+}
+
+function readForm(inputs: FormInputs): ClipSettings {
+  return {
+    removeExternalLinks: inputs.removeExternalLinks.checked,
+    removeAllLinks: inputs.removeAllLinks.checked,
+    bundleImagesAsZip: inputs.bundleImagesAsZip.checked,
+    includeFrontmatter: inputs.includeFrontmatter.checked,
+  };
+}
+
+function renderSettings(inputs: FormInputs, settings: ClipSettings): void {
+  inputs.removeExternalLinks.checked = settings.removeExternalLinks;
+  inputs.removeAllLinks.checked = settings.removeAllLinks;
+  inputs.bundleImagesAsZip.checked = settings.bundleImagesAsZip;
+  inputs.includeFrontmatter.checked = settings.includeFrontmatter;
+}
+
+async function loadSettings(): Promise<ClipSettings> {
+  try {
+    const stored = await browser.storage.local.get(SETTINGS_STORAGE_KEY) as Record<string, unknown>;
+    return normalizeSettings(stored?.[SETTINGS_STORAGE_KEY]);
+  } catch (error) {
+    console.warn('[AI Clipper] Could not load settings:', error);
+    return { ...DEFAULT_SETTINGS };
   }
-  if (message.type === 'update-settings') {
-    saveSettings(message.settings);
-    renderSettings(message.settings);
-    return true;
+}
+
+async function saveSettings(settings: ClipSettings): Promise<void> {
+  try {
+    await browser.storage.local.set({ [SETTINGS_STORAGE_KEY]: settings });
+  } catch (error) {
+    console.warn('[AI Clipper] Could not save settings:', error);
   }
-  return false;
-});
+}
 
-document.addEventListener('DOMContentLoaded', async () => {
-  console.log('[Popup] DOMContentLoaded - popup loaded');
-  const settings = await loadSettings();
-  renderSettings(settings);
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
 
-  const removeExternalLinksInput = document.getElementById('removeExternalLinks') as HTMLInputElement;
-  const removeAllLinksInput = document.getElementById('removeAllLinks') as HTMLInputElement;
-  const bundleImagesAsZipInput = document.getElementById('bundleImagesAsZip') as HTMLInputElement;
-  const includeFrontmatterInput = document.getElementById('includeFrontmatter') as HTMLInputElement;
+async function sendAction(
+  button: HTMLButtonElement,
+  message: { type: 'enter-inspect-mode' | 'clip-full-page'; settings: ClipSettings },
+): Promise<void> {
+  button.disabled = true;
+  setStatus('Working...');
 
-  removeExternalLinksInput.addEventListener('change', () => {
-    saveSettings({
-      removeExternalLinks: removeExternalLinksInput.checked,
-      removeAllLinks: removeAllLinksInput.checked,
-      bundleImagesAsZip: bundleImagesAsZipInput.checked,
-      includeFrontmatter: includeFrontmatterInput.checked,
-    });
-  });
+  try {
+    const response = await browser.runtime.sendMessage(message) as ActionResponse | undefined;
 
-  removeAllLinksInput.addEventListener('change', () => {
-    saveSettings({
-      removeExternalLinks: removeExternalLinksInput.checked,
-      removeAllLinks: removeAllLinksInput.checked,
-      bundleImagesAsZip: bundleImagesAsZipInput.checked,
-      includeFrontmatter: includeFrontmatterInput.checked,
-    });
-  });
+    if (response && response.ok === false) {
+      throw new Error(response.error ?? 'The page did not respond.');
+    }
 
-  bundleImagesAsZipInput.addEventListener('change', () => {
-    saveSettings({
-      removeExternalLinks: removeExternalLinksInput.checked,
-      removeAllLinks: removeAllLinksInput.checked,
-      bundleImagesAsZip: bundleImagesAsZipInput.checked,
-      includeFrontmatter: includeFrontmatterInput.checked,
-    });
-  });
-
-  includeFrontmatterInput.addEventListener('change', () => {
-    saveSettings({
-      removeExternalLinks: removeExternalLinksInput.checked,
-      removeAllLinks: removeAllLinksInput.checked,
-      bundleImagesAsZip: bundleImagesAsZipInput.checked,
-      includeFrontmatter: includeFrontmatterInput.checked,
-    });
-  });
-
-  const inspectBtn = document.getElementById('inspectBtn') as HTMLButtonElement;
-  const clipBtn = document.getElementById('clipBtn') as HTMLButtonElement;
-
-  inspectBtn.addEventListener('click', () => {
-    console.log('[Popup] Inspect button clicked');
-    browser.runtime.sendMessage({ type: 'enter-inspect-mode' })
-      .then(() => console.log('[Popup] enter-inspect-mode sent'))
-      .catch((error: Error) => console.error('[Popup] Inspect mode error:', error.message));
     window.close();
-  });
+  } catch (error) {
+    setStatus(errorMessage(error), true);
+    button.disabled = false;
+  }
+}
 
-  clipBtn.addEventListener('click', async () => {
-    console.log('[Popup] Clip button clicked');
-    const currentSettings = await loadSettings();
-    console.log('[Popup] Sending clip-full-page with settings:', currentSettings);
-    browser.runtime.sendMessage({ type: 'clip-full-page', settings: currentSettings })
-      .then(() => console.log('[Popup] clip-full-page sent'))
-      .catch((error: Error) => console.error('[Popup] Clip error:', error.message));
-    window.close();
-  });
+document.addEventListener('DOMContentLoaded', () => {
+  void (async () => {
+    const inputs = getInputs();
+    renderSettings(inputs, await loadSettings());
+
+    Object.values(inputs).forEach((input) => {
+      input.addEventListener('change', () => {
+        void saveSettings(readForm(inputs));
+      });
+    });
+
+    const inspectBtn = document.getElementById('inspectBtn') as HTMLButtonElement;
+    const clipBtn = document.getElementById('clipBtn') as HTMLButtonElement;
+
+    inspectBtn.addEventListener('click', () => {
+      void sendAction(inspectBtn, {
+        type: 'enter-inspect-mode',
+        settings: readForm(inputs),
+      });
+    });
+
+    clipBtn.addEventListener('click', () => {
+      void sendAction(clipBtn, {
+        type: 'clip-full-page',
+        settings: readForm(inputs),
+      });
+    });
+  })();
 });
