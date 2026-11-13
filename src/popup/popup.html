@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Markdown Clipper</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+    <h1>AI Markdown Clipper</h1>
+    
+    <div class="button-group">
+      <button id="inspectBtn" class="action-btn">Select Content Box (Inspect Mode)</button>
+      <button id="clipBtn" class="action-btn">Clip Full Page (Auto-Detect)</button>
+    </div>
+
+    <div class="settings-group" id="settingsSection">
+      <h3>Settings</h3>
+      <label class="setting-label">
+        <input type="checkbox" id="removeExternalLinks" class="setting-checkbox">
+        Remove external links
+      </label>
+      <label class="setting-label">
+        <input type="checkbox" id="removeAllLinks" class="setting-checkbox">
+        Remove all links
+      </label>
+      <label class="setting-label">
+        <input type="checkbox" id="bundleImagesAsZip" class="setting-checkbox checked">
+        Bundle images as ZIP
+      </label>
+      <label class="setting-label">
+        <input type="checkbox" id="includeFrontmatter" class="setting-checkbox checked">
+        Include frontmatter
+      </label>
+    </div>
+  </div>
+</body>
+</html>
