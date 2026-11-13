@@ -24,7 +24,8 @@ to relative paths. Nothing is sent to a server.
   `./images/...`, so the Markdown stays portable and has no remote URLs.
 - **Lazy images resolved.** `data-src`, `data-srcset`, `srcset` and `<picture>` are unwrapped and
   the largest candidate wins.
-- **Frontmatter on demand.** Title, author, published date, domain and `source_url` as YAML.
+- **Frontmatter on demand.** Title, author, published date, domain, `source_url` and word count as
+  YAML.
 - **Link cleanup.** Strip links that leave the current site, or remove anchors entirely and keep
   the text.
 - **System theme.** The popup follows light and dark mode.
@@ -62,8 +63,9 @@ A `.zip` is produced when **Bundle images** is on and at least one image could b
 Otherwise you get a plain `.md` file. The file is named after the page title, slugified
 (`getting-started-with-rust.md`).
 
-While the picker is active: `↑` `↓` `←` `→` move the target, the badge names the selected tag, and
-`Esc` or clicking the extension icon again cancels.
+While the picker is active, the badge follows the cursor and shows the hovered tag, its word
+count, and a snippet of its text. `↓` steps into the highlighted element's first child, `↑` steps
+out to its parent, and `Esc` cancels.
 
 ### Settings
 
@@ -74,7 +76,7 @@ Settings persist in `chrome.storage` under the `ai-clipper-popup-settings` key.
 | Strip external links | On | Keeps only links that stay on the current site |
 | Remove all links | Off | Drops `<a>` tags, keeps the text |
 | Bundle images | On | Downloads images into a ZIP and rewrites references |
-| Add frontmatter | On | Prepends title, author, published date, domain, source URL |
+| Add frontmatter | On | Prepends title, author, published date, domain, source URL and word count |
 
 ## Example output
 
@@ -85,6 +87,7 @@ author: "Jane Doe"
 published: "2026-03-14"
 domain: "example.com"
 source_url: "https://example.com/blog/gc-handbook"
+word_count: 1840
 ---
 
 ## Chapter 1
@@ -97,13 +100,17 @@ A short intro with a bundled screenshot.
 ## How it works
 
 ```
-popup  ──▶  background service worker  ──▶  content script
-                                                │
-                                  Defuddle ◀────┤
-                                  sanitize      │
-                                  image rewrite │
-                                                ▼
-                                        Blob download
+popup
+  |
+  v
+background service worker  --message-->  content script
+  ^                                          |
+  |                                          +--> Defuddle extraction
+  |                                          +--> sanitize untrusted HTML
+  +---- fetch-images ------------------------+--> rewrite image paths
+                                             |
+                                             v
+                                     .md or .zip download
 ```
 
 The popup sends `enter-inspect-mode` or `clip-full-page` to the background worker, which forwards
