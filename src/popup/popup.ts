@@ -80,9 +80,10 @@ function errorMessage(error: unknown): string {
 async function sendAction(
   button: HTMLButtonElement,
   message: { type: 'enter-inspect-mode' | 'clip-full-page'; settings: ClipSettings },
+  pendingLabel: string,
 ): Promise<void> {
   button.disabled = true;
-  setStatus('Working...');
+  setStatus(pendingLabel);
 
   try {
     const response = await browser.runtime.sendMessage(message) as ActionResponse | undefined;
@@ -113,17 +114,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const clipBtn = document.getElementById('clipBtn') as HTMLButtonElement;
 
     inspectBtn.addEventListener('click', () => {
-      void sendAction(inspectBtn, {
-        type: 'enter-inspect-mode',
-        settings: readForm(inputs),
-      });
+      void sendAction(
+        inspectBtn,
+        { type: 'enter-inspect-mode', settings: readForm(inputs) },
+        'Opening picker...',
+      );
     });
 
     clipBtn.addEventListener('click', () => {
-      void sendAction(clipBtn, {
-        type: 'clip-full-page',
-        settings: readForm(inputs),
-      });
+      void sendAction(
+        clipBtn,
+        { type: 'clip-full-page', settings: readForm(inputs) },
+        'Clipping page...',
+      );
     });
   })();
 });

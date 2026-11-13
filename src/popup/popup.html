@@ -7,34 +7,100 @@
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <div class="container">
-    <h1>AI Markdown Clipper</h1>
-    <p id="popupStatus" class="popup-status" hidden></p>
+  <div class="app">
+    <header class="app-header">
+      <img class="brand-mark" src="../icons/icon48.png" alt="" width="36" height="36">
+      <div class="brand-copy">
+        <h1>Markdown Clipper</h1>
+        <p>Turn pages into clean Markdown</p>
+      </div>
+    </header>
 
-    <div class="button-group">
-      <button id="inspectBtn" class="action-btn">Select Content Box (Inspect Mode)</button>
-      <button id="clipBtn" class="action-btn">Clip Full Page (Auto-Detect)</button>
+    <p id="popupStatus" class="status" role="status" aria-live="polite" hidden></p>
+
+    <div class="actions">
+      <button id="inspectBtn" class="action action-primary" type="button">
+        <span class="action-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 8V6.5A2.5 2.5 0 0 1 6.5 4H8"/>
+            <path d="M16 4h1.5A2.5 2.5 0 0 1 20 6.5V8"/>
+            <path d="M20 16v1.5a2.5 2.5 0 0 1-2.5 2.5H16"/>
+            <path d="M8 20H6.5A2.5 2.5 0 0 1 4 17.5V16"/>
+            <rect x="9" y="9" width="6" height="6" rx="1.5"/>
+          </svg>
+        </span>
+        <span class="action-copy">
+          <span class="action-title">Select content</span>
+          <span class="action-hint">Pick a single element on the page</span>
+        </span>
+        <span class="action-chevron" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m9 6 6 6-6 6"/>
+          </svg>
+        </span>
+      </button>
+
+      <button id="clipBtn" class="action" type="button">
+        <span class="action-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>
+            <path d="M14 3v5h5"/>
+            <path d="M9 13h6"/>
+            <path d="M9 17h4"/>
+          </svg>
+        </span>
+        <span class="action-copy">
+          <span class="action-title">Clip full page</span>
+          <span class="action-hint">Auto-detect the main article</span>
+        </span>
+        <span class="action-chevron" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m9 6 6 6-6 6"/>
+          </svg>
+        </span>
+      </button>
     </div>
 
-    <div class="settings-group" id="settingsSection">
-      <h3>Settings</h3>
-      <label class="setting-label">
-        <input type="checkbox" id="removeExternalLinks" class="setting-checkbox">
-        Remove external links
+    <section class="card settings" aria-labelledby="settingsTitle">
+      <h2 id="settingsTitle" class="card-title">Output settings</h2>
+
+      <label class="row">
+        <span class="row-copy">
+          <span class="row-title">Strip external links</span>
+          <span class="row-hint">Keep only links that stay on this site</span>
+        </span>
+        <input type="checkbox" id="removeExternalLinks" class="switch">
       </label>
-      <label class="setting-label">
-        <input type="checkbox" id="removeAllLinks" class="setting-checkbox">
-        Remove all links
+
+      <label class="row">
+        <span class="row-copy">
+          <span class="row-title">Remove all links</span>
+          <span class="row-hint">Drop anchors, keep the link text</span>
+        </span>
+        <input type="checkbox" id="removeAllLinks" class="switch">
       </label>
-      <label class="setting-label">
-        <input type="checkbox" id="bundleImagesAsZip" class="setting-checkbox checked">
-        Bundle images as ZIP
+
+      <label class="row">
+        <span class="row-copy">
+          <span class="row-title">Bundle images</span>
+          <span class="row-hint">Download as a ZIP with the images</span>
+        </span>
+        <input type="checkbox" id="bundleImagesAsZip" class="switch">
       </label>
-      <label class="setting-label">
-        <input type="checkbox" id="includeFrontmatter" class="setting-checkbox checked">
-        Include frontmatter
+
+      <label class="row">
+        <span class="row-copy">
+          <span class="row-title">Add frontmatter</span>
+          <span class="row-hint">Title, author, date and source URL</span>
+        </span>
+        <input type="checkbox" id="includeFrontmatter" class="switch">
       </label>
-    </div>
+    </section>
+
+    <footer class="app-footer">
+      <span class="kbd">Esc</span>
+      <span>cancels selection mode</span>
+    </footer>
   </div>
   <script src="popup.js"></script>
 </body>
