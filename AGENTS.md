@@ -14,6 +14,7 @@ src/
 ├── background/background.ts    # Service worker: image downloads, ZIP, message forwarding
 ├── content/
 │   ├── content.ts              # Element picker, clipping, conversion, download
+│   ├── technical.ts            # Div code block and technical tag normalization
 │   └── inspector.css           # Picker overlay, highlight, badge, status bar
 ├── popup/
 │   ├── popup.html              # Popup markup

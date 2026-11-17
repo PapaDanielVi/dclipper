@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import type { ClipSettings, FetchImagesMessage, ImagesFetchedResponse } from '../types/messages';
 import { normalizeSettings } from '../shared/settings';
 import { extensionForMime } from '../shared/images';
+import { convertHtmlToEnhancedMarkdown, normalizeTechnicalContent } from './technical';
 
 const OVERLAY_ID = 'ai-clipper-inspect-overlay';
 const HIGHLIGHT_ID = 'ai-clipper-highlight-box';
@@ -741,27 +742,31 @@ function localizeImageUrls(markdown: string, paths: Record<string, string>): { m
   return { markdown: result, removedImages };
 }
 
-function runDefuddle(doc: Document): { markdown: string; metadata: ClipMetadata } {
+function runDefuddle(doc: Document, isSelectedElement = false): { markdown: string; metadata: ClipMetadata } {
   const url = window.location.href;
+  const selectedRoot = isSelectedElement ? doc.body?.firstElementChild : null;
+  if (selectedRoot) {
+    selectedRoot.setAttribute('data-ai-clipper-root', 'true');
+  }
 
   const defuddle = new Defuddle(doc, {
     url,
-    markdown: true,
-    removeExactSelectors: true,
-    removePartialSelectors: true,
+    markdown: false,
+    removeExactSelectors: !isSelectedElement,
+    removePartialSelectors: !isSelectedElement,
     removeHiddenElements: true,
+    removeLowScoring: !isSelectedElement,
+    removeContentPatterns: !isSelectedElement,
     removeSmallImages: true,
     standardize: true,
+    ...(selectedRoot ? { contentSelector: '[data-ai-clipper-root="true"]' } : {}),
   });
 
   const result = defuddle.parse();
-  // With markdown enabled Defuddle puts the converted Markdown in `content`.
-  let markdown = (result.contentMarkdown ?? result.content ?? '').trim();
-
-  if (!markdown) {
-    const html = doc.body?.innerHTML ?? '';
-    markdown = createMarkdownContent(html, url).trim();
-  }
+  const html = (result.content || doc.body?.innerHTML || '').trim();
+  const markdown = html
+    ? convertHtmlToEnhancedMarkdown(html, url, createMarkdownContent).trim()
+    : '';
 
   const metadata: ClipMetadata = {
     title: result.title || doc.title || 'Untitled',
@@ -933,6 +938,7 @@ async function prepareForConversion(root: HTMLElement, settings: ClipSettings): 
   replaceEmbedsWithMentions(root);
   neutralizeUnsafeLinks(root);
   applyLinkPolicy(root, settings);
+  normalizeTechnicalContent(root);
 
   if (!settings.bundleImagesAsZip) {
     return { bundle: { zipData: null, paths: {} }, localFiles: [] };
@@ -952,8 +958,9 @@ async function convertPrepared(
   settings: ClipSettings,
   prepared: PreparedClip,
   emptyMessage: string,
+  isSelectedElement = false,
 ): Promise<void> {
-  const { markdown, metadata } = runDefuddle(doc);
+  const { markdown, metadata } = runDefuddle(doc, isSelectedElement);
 
   if (!markdown) {
     throw new Error(emptyMessage);
@@ -988,10 +995,10 @@ async function clipElement(target: HTMLElement, settings: ClipSettings): Promise
     showStatus('Building Markdown...');
 
     const root = cloneForClipping(target);
-    const prepared = await prepareForConversion(root, settings);
     const doc = createDocumentFrom(root);
+    const prepared = await prepareForConversion(doc.body, settings);
 
-    await convertPrepared(doc, settings, prepared, 'The selected element has no readable content.');
+    await convertPrepared(doc, settings, prepared, 'The selected element has no readable content.', true);
   } catch (error) {
     console.error('[AI Clipper] Selected clip failed:', error);
     showStatus(`Clip failed: ${errorMessage(error)}`, true);
