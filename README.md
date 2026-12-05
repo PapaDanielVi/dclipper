@@ -13,6 +13,10 @@ Extraction runs through [Defuddle](https://github.com/kepano/defuddle), the conv
 Obsidian Web Clipper. Images are fetched by the extension, verified by magic bytes, and rewritten
 to relative paths. Nothing is sent to a server.
 
+<p align="center">
+  <img src="screenshots/popup.png" alt="DClipper popup showing clip actions and output settings" width="340" />
+</p>
+
 ## Features
 
 - **Two clip modes.** Auto-detect the main article, or pick exactly one element with a hover
